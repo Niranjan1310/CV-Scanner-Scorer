@@ -1,0 +1,74 @@
+# =====================================================================
+# Git Ignore Configuration for AI ATS Resume Analyzer
+# =====================================================================
+
+# --- Streamlit Configurations & Local Secrets ---
+.streamlit/
+**/.streamlit/
+
+# --- Environment Variables & API Secrets (CRITICAL: DO NOT COMMIT) ---
+.env
+*.env
+.env.*
+backend/.env
+frontend/.env
+
+# --- Virtual Environments ---
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# --- Python Bytecode & Cache ---
+__pycache__/
+**/*__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- Application Logs ---
+backend/logs/
+logs/
+**/*logs/
+*.log
+
+# --- User Resumes, Temporary & Exported Files ---
+*.pdf
+*.docx
+*.doc
+uploads/
+temp/
+tmp/
+scratch/
+downloads/
+
+# --- Jupyter Notebooks Checkpoints ---
+.ipynb_checkpoints/
+**/.ipynb_checkpoints/
+
+# --- IDE & Editor Settings ---
+.vscode/
+.idea/
+*.swp
+*.swo
+*.sublime-workspace
+*.sublime-project
+
+# --- OS-Generated Metadata ---
+.DS_Store
+Thumbs.db
+desktop.ini
+ehthumbs.db
+$RECYCLE.BIN/
+
+# --- Packaging & Builds ---
+build/
+dist/
+*.egg-info/
