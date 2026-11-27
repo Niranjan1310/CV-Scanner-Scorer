@@ -24,8 +24,8 @@ The application combines **FastAPI**, **Streamlit**, **spaCy**, **Sentence Trans
 
 ```text
                          +----------------------+
-                         |  Streamlit Frontend  |
-                         |  frontend/           |
+                         |       Frontend  
+                         |       frontend/            |
                          +----------+-----------+
                                     |
                           HTTP / REST API
