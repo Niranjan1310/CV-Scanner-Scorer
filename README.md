@@ -266,14 +266,4 @@ Run the unit test suite from the repository root:
 
 ---
 
-## 🔧 Troubleshooting
 
-* **Frontend shows "Backend Offline":** Ensure Terminal 1 running `uvicorn backend.main:app` on port `8000` is still active and finished loading models.
-* **PDF export fails on Windows/Linux:** Install the WeasyPrint GTK/Pango/Cairo system libraries; analysis and agent optimization continue working even if PDF export libraries are absent.
-* **Supabase authentication fails:** Check `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_JWT_SECRET`, or use the default Demo/Guest mode locally.
-
----
-
-## 📄 License
-
-Add your preferred license (e.g., MIT) before distributing the application.
