@@ -142,6 +142,8 @@ def analyze_full_resume(
         "interpretation":    scores.get('overall_interpretation', ''),
         "skill_validation_details": skill_validation_details,
         "experience_months": experience_months,
+        "parsed_resume":     parsed_resume,
+        "resume_text":       resume_text,
     }
 
 

@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 class ComponentScores(BaseModel):
     formatting: float
@@ -51,3 +51,47 @@ class AnalysisResponse(BaseModel):
     jd_comparison: Optional[JDComparison] = None
     warnings: List[str] = []
     interpretation: str = ""
+    parsed_resume: Optional[Dict[str, Any]] = None
+    resume_text: Optional[str] = None
+
+
+class AgentStepSchema(BaseModel):
+    step: int
+    iteration: int
+    agent: str
+    action: str
+    status: str
+    tools_used: List[str] = []
+    details: str
+    score_snapshot: Optional[float] = None
+
+
+class OptimizeRequest(BaseModel):
+    resume_text: str
+    parsed_resume: Dict[str, Any]
+    job_description: str = ""
+    user_clarifications: Dict[str, str] = {}
+    target_score: float = Field(default=85.0, ge=50.0, le=100.0)
+    max_iterations: int = Field(default=2, ge=1, le=3)
+
+
+class OptimizeResponse(BaseModel):
+    initial_score: float
+    final_score: float
+    score_delta: float
+    score_trajectory: List[float]
+    before_components: ComponentScores
+    after_components: ComponentScores
+    before_jd_match: Optional[float] = None
+    after_jd_match: Optional[float] = None
+    optimized_summary: str = ""
+    optimized_experience: List[Dict[str, Any]] = []
+    optimized_projects: List[Dict[str, Any]] = []
+    optimized_skills: List[str] = []
+    optimized_resume_text: str = ""
+    applied_changes: List[str] = []
+    clarification_questions: List[str] = []
+    hallucination_guardrail_passed: bool = True
+    iterations_completed: int = 0
+    stop_reason: str = ""
+    agent_trace: List[AgentStepSchema] = []

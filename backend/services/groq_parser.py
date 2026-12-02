@@ -2,7 +2,7 @@ import os
 import json 
 import re
 import logging
-from typing import Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from groq import Groq
 from backend.core.config import GROQ_API_KEY, GROQ_MODEL
@@ -106,8 +106,13 @@ def _get_active_models(client: Groq) -> List[str]:
         logger.warning(f"Could not fetch models dynamically from Groq: {e}")
     return []
 
-def _call_groq(client: Groq, system_prompt: str, user_prompt: str) -> str:
-    # Priority list of known active modern models
+def get_groq_client() -> Groq:
+    """Return a lazily initialized singleton Groq client."""
+    return _get_client()
+
+
+def _candidate_models(client: Groq) -> List[str]:
+    """Build ordered, deduplicated list of candidate Groq models."""
     priority_candidates = [
         GROQ_MODEL,
         'openai/gpt-oss-20b',
@@ -117,48 +122,59 @@ def _call_groq(client: Groq, system_prompt: str, user_prompt: str) -> str:
         'llama-3.1-8b-instant',
     ]
 
-    # Fetch live models enabled for this specific API key
     dynamic_models = _get_active_models(client)
-
     combined = []
     if GROQ_MODEL:
         combined.append(GROQ_MODEL)
     combined.extend(dynamic_models)
     combined.extend(priority_candidates)
 
-    # Deduplicate while preserving order
     seen = set()
-    models_to_try = [m for m in combined if m and not (m in seen or seen.add(m))]
+    return [m for m in combined if m and not (m in seen or seen.add(m))]
+
+
+def call_groq_completion(
+    client: Groq,
+    messages: List[Dict[str, Any]],
+    tools: Optional[List[Dict[str, Any]]] = None,
+    tool_choice: Optional[str] = None,
+    temperature: float = 0.0,
+    max_tokens: int = 4096,
+):
+    """Call Groq chat completions with automatic model discovery and deprecation fallback."""
+    models_to_try = _candidate_models(client)
+    fallback_indicators = [
+        'model_not_found', 'model_decommissioned', '404', '400',
+        'does not exist', 'no longer supported', 'not found',
+        'deprecated', 'rate_limit', '429', 'overloaded', 'tool_use_failed',
+    ]
 
     last_error = None
     for model_name in models_to_try:
         try:
             logger.info(f"Attempting Groq call with model: '{model_name}'")
-            response = client.chat.completions.create(
-                model=model_name,
-                messages=[
-                    {'role': 'system', 'content': system_prompt},
-                    {'role': 'user', 'content': user_prompt}
-                ],
-                temperature=0.0,
-                max_tokens=4096
-            )
-            content = response.choices[0].message.content
-            if content:
+            kwargs: Dict[str, Any] = {
+                'model': model_name,
+                'messages': messages,
+                'temperature': temperature,
+                'max_tokens': max_tokens,
+            }
+            if tools:
+                kwargs['tools'] = tools
+                if tool_choice:
+                    kwargs['tool_choice'] = tool_choice
+
+            response = client.chat.completions.create(**kwargs)
+            message = response.choices[0].message
+            if message.content or getattr(message, 'tool_calls', None):
                 logger.info(f"Groq call succeeded with model: '{model_name}'")
-                return content.strip()
+                return message, model_name
         except Exception as e:
             err_str = str(e)
             logger.warning(f"Groq model '{model_name}' failed: {err_str}")
             if model_name in _cached_active_models:
                 _cached_active_models.remove(model_name)
 
-            # If model is decommissioned, not found, invalid, deprecated, or rate limited, try next model
-            fallback_indicators = [
-                'model_not_found', 'model_decommissioned', '404', '400',
-                'does not exist', 'no longer supported', 'not found',
-                'deprecated', 'rate_limit', '429', 'overloaded'
-            ]
             if any(term in err_str.lower() for term in fallback_indicators):
                 last_error = e
                 continue
@@ -167,6 +183,126 @@ def _call_groq(client: Groq, system_prompt: str, user_prompt: str) -> str:
     if last_error:
         raise last_error
     raise RuntimeError("No Groq model could be reached.")
+
+
+def _call_groq(client: Groq, system_prompt: str, user_prompt: str, temperature: float = 0.0) -> str:
+    """Execute a plain system+user completion call and return text content."""
+    messages = [
+        {'role': 'system', 'content': system_prompt},
+        {'role': 'user', 'content': user_prompt},
+    ]
+    message, _ = call_groq_completion(client, messages, temperature=temperature)
+    return (message.content or '').strip()
+
+
+def call_groq_json(
+    system_prompt: str,
+    user_prompt: str,
+    validator: Optional[Callable[[dict], dict]] = None,
+    temperature: float = 0.0,
+) -> Dict[str, Any]:
+    """Call Groq, parse JSON output with one strict retry, and apply an optional schema validator."""
+    client = _get_client()
+    raw_response = _call_groq(client, system_prompt, user_prompt, temperature=temperature)
+    result = _try_parse_json(raw_response)
+
+    if result is None:
+        logger.warning("Groq JSON call: first attempt returned invalid JSON, retrying...")
+        strict_prompt = (
+            "Your previous response was not valid JSON. "
+            "Return ONLY the raw JSON object, no markdown, no explanation, no code fences.\n\n"
+            + user_prompt
+        )
+        raw_response = _call_groq(client, system_prompt, strict_prompt, temperature=0.0)
+        result = _try_parse_json(raw_response)
+
+    if result is None or not isinstance(result, dict):
+        raise ValueError(
+            f"Groq returned unparseable JSON response after retry. Raw response:\n{raw_response[:500]}"
+        )
+
+    return validator(result) if validator else result
+
+
+def call_groq_with_tools(
+    system_prompt: str,
+    user_prompt: str,
+    tools: List[Dict[str, Any]],
+    tool_executor: Callable[[str, Dict[str, Any]], Any],
+    max_tool_rounds: int = 4,
+    temperature: float = 0.0,
+) -> Dict[str, Any]:
+    """Run a Groq tool-calling loop and return both final text and tool execution trace."""
+    client = _get_client()
+    messages: List[Dict[str, Any]] = [
+        {'role': 'system', 'content': system_prompt},
+        {'role': 'user', 'content': user_prompt},
+    ]
+    tool_trace: List[Dict[str, Any]] = []
+    model_used = GROQ_MODEL
+
+    for _ in range(max_tool_rounds):
+        message, model_used = call_groq_completion(
+            client,
+            messages=messages,
+            tools=tools,
+            tool_choice='auto',
+            temperature=temperature,
+        )
+        tool_calls = getattr(message, 'tool_calls', None) or []
+
+        if not tool_calls:
+            return {
+                'content': (message.content or '').strip(),
+                'tool_trace': tool_trace,
+                'model': model_used,
+            }
+
+        assistant_msg: Dict[str, Any] = {
+            'role': 'assistant',
+            'content': message.content or '',
+            'tool_calls': [
+                {
+                    'id': tc.id,
+                    'type': 'function',
+                    'function': {
+                        'name': tc.function.name,
+                        'arguments': tc.function.arguments,
+                    },
+                }
+                for tc in tool_calls
+            ],
+        }
+        messages.append(assistant_msg)
+
+        for tc in tool_calls:
+            fn_name = tc.function.name
+            try:
+                fn_args = json.loads(tc.function.arguments) if tc.function.arguments else {}
+            except json.JSONDecodeError:
+                fn_args = {}
+
+            tool_output = tool_executor(fn_name, fn_args)
+            serialized = json.dumps(tool_output, default=str)
+            tool_trace.append({
+                'tool': fn_name,
+                'arguments': fn_args,
+                'output': tool_output,
+            })
+            messages.append({
+                'role': 'tool',
+                'tool_call_id': tc.id,
+                'name': fn_name,
+                'content': serialized[:6000],
+            })
+
+    # Final synthesis turn without further tools
+    final_msg, model_used = call_groq_completion(client, messages=messages, temperature=temperature)
+    return {
+        'content': (final_msg.content or '').strip(),
+        'tool_trace': tool_trace,
+        'model': model_used,
+    }
 
 def _try_parse_json(text: str) -> dict | None:
     if not text:
@@ -202,30 +338,12 @@ def _try_parse_json(text: str) -> dict | None:
 
     return None
     
-def parse_resume(raw_text: str)->Dict:
-
-    client=_get_client()
-    prompt=RESUME_USER_PROMPT.format(raw_text=raw_text)
-    raw_response=_call_groq(client, RESUME_SYSTEM_PROMPT, prompt)
-    result=_try_parse_json(raw_response)
-
-    if result is not None:
-        return _validate_resume_result(result)
-    
-
-    logger.warning("Groq resume parse: first attempt returned invalid JSON, retrying...")
-    strict_prompt = (
-        "Your previous response was not valid JSON. "
-        "Return ONLY the raw JSON object, no markdown, no explanation, no code fences.\n\n"
-        + prompt
-    )
-    raw_response = _call_groq(client, RESUME_SYSTEM_PROMPT, strict_prompt)
-    result = _try_parse_json(raw_response)
-    if result is not None:
-        return _validate_resume_result(result)
-
-    raise ValueError(
-        f"Groq returned unparseable response after retry. Raw response:\n{raw_response[:500]}"
+def parse_resume(raw_text: str) -> Dict:
+    prompt = RESUME_USER_PROMPT.format(raw_text=raw_text)
+    return call_groq_json(
+        RESUME_SYSTEM_PROMPT,
+        prompt,
+        validator=_validate_resume_result,
     )
     
 JD_SYSTEM_PROMPT = (
@@ -255,27 +373,11 @@ Job Description Text:
 {raw_text}"""
 
 def parse_job_description(raw_text: str) -> Dict:
-    client = _get_client()
     prompt = JD_USER_PROMPT.format(raw_text=raw_text)
-
-    raw_response = _call_groq(client, JD_SYSTEM_PROMPT, prompt)
-    result = _try_parse_json(raw_response)
-    if result is not None:
-        return _validate_jd_result(result)
-
-    logger.warning("Groq JD parse: first attempt returned invalid JSON, retrying...")
-    strict_prompt = (
-        "Your previous response was not valid JSON. "
-        "Return ONLY the raw JSON object, no markdown, no explanation, no code fences.\n\n"
-        + prompt
-    )
-    raw_response = _call_groq(client, JD_SYSTEM_PROMPT, strict_prompt)
-    result = _try_parse_json(raw_response)
-    if result is not None:
-        return _validate_jd_result(result)
-
-    raise ValueError(
-        f"Groq returned unparseable response after retry. Raw response:\n{raw_response[:500]}"
+    return call_groq_json(
+        JD_SYSTEM_PROMPT,
+        prompt,
+        validator=_validate_jd_result,
     )
 
 #it will make sure, that the parse json has all the valid fields we expect

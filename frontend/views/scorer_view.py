@@ -3,6 +3,7 @@ Resume Scorer View (Tab 1)
 """
 
 import streamlit as st
+from frontend.components.agent_panel import render_agent_optimizer_section
 from frontend.components.score_gauge import render_overall_score, render_component_breakdown
 from frontend.components.issue_cards import (
     render_strengths,
@@ -82,6 +83,8 @@ def render_scorer_view(client):
                     )
                     st.session_state.analysis_result = result
                     st.session_state.generated_pdf_bytes = None
+                    st.session_state.optimization_result = None
+                    st.session_state.user_clarifications = {}
                     st.success("Analysis complete!")
                 except Exception as exc:
                     st.error(f"Error executing analysis: {exc}")
@@ -139,4 +142,11 @@ def render_scorer_view(client):
 
         # 7. Actionable Issues & Recommendations
         render_issue_details(res.get("detailed_feedback", []))
+
+        # 8. Agentic AI Reflection & Optimization Coach
+        render_agent_optimizer_section(
+            client=client,
+            analysis_result=res,
+            job_description=jd_input,
+        )
 

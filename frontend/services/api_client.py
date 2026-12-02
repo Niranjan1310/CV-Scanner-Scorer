@@ -90,3 +90,38 @@ class ATSApiClient:
             return resp.content
         raise RuntimeError(f"Failed to load history PDF: {resp.text}")
 
+    def optimize_resume(
+        self,
+        resume_text: str,
+        parsed_resume: Dict[str, Any],
+        job_description: str = "",
+        user_clarifications: Optional[Dict[str, str]] = None,
+        target_score: float = 85.0,
+        max_iterations: int = 2,
+        token: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Run the cyclic multi-agent resume optimizer against the FastAPI backend."""
+        url = f"{self.base_url}/api/v1/optimize-resume"
+        headers = self._get_headers(token)
+        headers["Content-Type"] = "application/json"
+
+        payload = {
+            "resume_text": resume_text,
+            "parsed_resume": parsed_resume,
+            "job_description": job_description,
+            "user_clarifications": user_clarifications or {},
+            "target_score": target_score,
+            "max_iterations": max_iterations,
+        }
+
+        resp = requests.post(url, json=payload, headers=headers, timeout=180)
+        if resp.status_code == 200:
+            return resp.json()
+
+        detail = resp.text
+        try:
+            detail = resp.json().get("detail", detail)
+        except Exception:
+            pass
+        raise RuntimeError(f"Optimization failed (HTTP {resp.status_code}): {detail}")
+

@@ -1,10 +1,18 @@
+import asyncio
 import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
 from backend.api.auth import get_current_user
-from backend.models.schemas import AnalysisResponse, ComponentScores, JDComparison, SkillValidationDetails
+from backend.models.schemas import (
+    AnalysisResponse,
+    ComponentScores,
+    JDComparison,
+    OptimizeRequest,
+    OptimizeResponse,
+    SkillValidationDetails,
+)
 from backend.utils.file_utils import (
     get_default_grammar_results,
     get_default_location_results,
@@ -112,17 +120,69 @@ async def analyze_resume(
         strengths=result.get('strengths', []),
         skills=list(result.get('skills', [])[:20]),
         jd_comparison=jd_comparison_result,
-        interpretation=result.get('interpretation', '')
+        interpretation=result.get('interpretation', ''),
+        parsed_resume=result.get('parsed_resume'),
+        resume_text=result.get('resume_text'),
     )
 
     try:
         from backend.database.supabase_db import save_analysis
-        result['keyword_match'] = keyword_match_val
-        await save_analysis(user_id, filename, result)
+        db_payload = {k: v for k, v in result.items() if k != 'resume_text'}
+        db_payload['keyword_match'] = keyword_match_val
+        await save_analysis(user_id, filename, db_payload)
     except Exception as exc:
         logger.warning(f'History save failed (non-blocking): {exc}')
 
     return response
+
+
+@router.post('/optimize-resume', response_model=OptimizeResponse)
+async def optimize_resume(
+    request: Request,
+    payload: OptimizeRequest,
+    user_id: str = Depends(get_current_user),
+):
+    """Run the cyclic multi-agent resume optimizer (Planner -> Rewriter <-> Critic -> Re-Scorer)."""
+    nlp = request.app.state.nlp
+    embedder = request.app.state.embedder
+
+    history_insights: List[str] = []
+    if user_id and user_id != '00000000-0000-0000-0000-000000000000':
+        try:
+            from backend.database.supabase_db import get_user_history
+            past = await get_user_history(user_id)
+            if past:
+                scores = [float(item.get('ats_score', 0)) for item in past[:5]]
+                missing_counts: dict[str, int] = {}
+                for item in past[:5]:
+                    for kw in item.get('missing_keywords', [])[:10]:
+                        missing_counts[kw] = missing_counts.get(kw, 0) + 1
+                recurring = [k for k, cnt in sorted(missing_counts.items(), key=lambda x: -x[1]) if cnt >= 2][:5]
+                history_insights.append(f"Recent ATS scores across {len(scores)} past upload(s): {scores}")
+                if recurring:
+                    history_insights.append(f"Recurring missing JD keywords: {', '.join(recurring)}")
+        except Exception as exc:
+            logger.warning(f'History lookup skipped during optimization: {exc}')
+
+    try:
+        from backend.agents.optimizer_graph import run_resume_optimization
+        opt_result = await asyncio.to_thread(
+            run_resume_optimization,
+            resume_text=payload.resume_text,
+            parsed_resume=payload.parsed_resume,
+            embedder=embedder,
+            nlp=nlp,
+            job_description=payload.job_description,
+            user_clarifications=payload.user_clarifications,
+            target_score=payload.target_score,
+            max_iterations=payload.max_iterations,
+            user_id=user_id,
+            history_insights_loader=lambda _uid: history_insights,
+        )
+        return OptimizeResponse(**opt_result)
+    except Exception as exc:
+        logger.error(f'Agentic resume optimization failed: {exc}')
+        raise HTTPException(status_code=500, detail=f'Optimization pipeline failed: {exc}')
 
 @router.get('/health')
 async def health_check(request: Request):
