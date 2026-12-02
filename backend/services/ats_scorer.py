@@ -72,6 +72,170 @@ def detect_location_info(text: str, nlp: spacy.Language) -> Dict:
         'penalty_applied':    penalty,
     }
 
+
+_COMMON_TYPOS: Dict[str, str] = {
+    'acheived': 'achieved',
+    'architechture': 'architecture',
+    'calender': 'calendar',
+    'commited': 'committed',
+    'databse': 'database',
+    'definately': 'definitely',
+    'develeoped': 'developed',
+    'devloped': 'developed',
+    'enviroment': 'environment',
+    'experiance': 'experience',
+    'framewrok': 'framework',
+    'implementated': 'implemented',
+    'langauge': 'language',
+    'maintainence': 'maintenance',
+    'managment': 'management',
+    'microserivce': 'microservice',
+    'occured': 'occurred',
+    'performence': 'performance',
+    'proficent': 'proficient',
+    'recieve': 'receive',
+    'refered': 'referred',
+    'responsable': 'responsible',
+    'seperate': 'separate',
+    'succesful': 'successful',
+    'teh': 'the',
+    'untill': 'until',
+    'wierd': 'weird',
+}
+
+_WEAK_PASSIVE_PHRASES = (
+    ('responsible for', 'Replace with a direct action verb (e.g., "Led", "Built", "Owned")'),
+    ('worked on', 'Replace with a stronger verb (e.g., "Engineered", "Developed", "Delivered")'),
+    ('helped with', 'Replace with a specific verb (e.g., "Collaborated on", "Contributed to", "Implemented")'),
+    ('assisted with', 'Replace with a concrete action verb (e.g., "Supported", "Coordinated", "Executed")'),
+    ('duties included', 'Remove filler and start bullets directly with an action verb'),
+)
+
+
+def check_grammar_and_spelling(text: str, nlp: Optional[spacy.Language] = None) -> Dict:
+    """Detect common resume spelling mistakes, repeated words, passive openers, and formatting issues."""
+    if not text or not text.strip():
+        return {
+            'total_errors': 0,
+            'critical_errors': [],
+            'moderate_errors': [],
+            'minor_errors': [],
+            'grammar_score': 100,
+            'penalty_applied': 0.0,
+            'error_free_percentage': 100.0,
+        }
+
+    critical_errors: List[Dict] = []
+    moderate_errors: List[Dict] = []
+    minor_errors: List[Dict] = []
+
+    seen_critical = set()
+    seen_moderate = set()
+
+    # 1. Common resume spelling typos
+    for match in re.finditer(r'\b[A-Za-z]+\b', text):
+        raw_word = match.group(0)
+        low_word = raw_word.lower()
+        if low_word in _COMMON_TYPOS and low_word not in seen_critical:
+            seen_critical.add(low_word)
+            critical_errors.append({
+                'error_text': raw_word,
+                'suggestions': [_COMMON_TYPOS[low_word]],
+                'message': f"Possible misspelling of '{_COMMON_TYPOS[low_word]}'",
+            })
+
+    # 2. Repeated consecutive words (e.g. "the the", "and and")
+    for match in re.finditer(r'\b([A-Za-z]{2,})\s+\1\b', text, re.IGNORECASE):
+        phrase = match.group(0)
+        key = phrase.lower()
+        if key not in seen_critical:
+            seen_critical.add(key)
+            critical_errors.append({
+                'error_text': phrase,
+                'suggestions': [match.group(1)],
+                'message': 'Duplicate consecutive word',
+            })
+
+    # 3. Standalone lowercase pronoun "i"
+    if re.search(r'(?<!\S)i(?=\s+[a-z])', text):
+        moderate_errors.append({
+            'error_text': 'i',
+            'suggestions': ['I'],
+            'message': "Capitalize standalone pronoun 'I' (prefer bullet fragments without first-person pronouns)",
+        })
+
+    # 4. Weak passive openers / filler phrases
+    lower_text = text.lower()
+    for phrase, guidance in _WEAK_PASSIVE_PHRASES:
+        if phrase in lower_text and phrase not in seen_moderate:
+            seen_moderate.add(phrase)
+            moderate_errors.append({
+                'error_text': phrase,
+                'suggestions': [],
+                'message': guidance,
+            })
+
+    # 5. Missing space after sentence period (excluding decimals/URLs/tech like Node.js, v2.0)
+    for match in re.finditer(r'\b[a-z]{3,}\.[A-Z][a-z]{2,}', text):
+        snippet = match.group(0)
+        if snippet.lower() not in seen_moderate:
+            seen_moderate.add(snippet.lower())
+            moderate_errors.append({
+                'error_text': snippet,
+                'suggestions': [snippet.replace('.', '. ', 1)],
+                'message': 'Add a space after sentence punctuation',
+            })
+
+    # 6. Minor style checks: overly long dense lines, mixed bullet markers, multiple spaces
+    bullet_types = set()
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if len(stripped) > 220:
+            minor_errors.append({
+                'error_text': stripped[:40] + '...',
+                'suggestions': [],
+                'message': 'Long dense line (>220 chars) — split into concise bullet points',
+            })
+        m_bullet = re.match(r'^([•\-\*\◦])(?:\s+)', stripped)
+        if m_bullet:
+            bullet_types.add(m_bullet.group(1))
+        if '  ' in stripped and not stripped.startswith(' '):
+            minor_errors.append({
+                'error_text': 'double spaces',
+                'suggestions': ['single space'],
+                'message': 'Normalize repeated spaces for clean ATS parsing',
+            })
+
+    if len(bullet_types) >= 3:
+        minor_errors.append({
+            'error_text': ' '.join(sorted(bullet_types)),
+            'suggestions': ['•'],
+            'message': 'Inconsistent bullet symbols detected — use one bullet style consistently',
+        })
+
+    total_errors = len(critical_errors) + len(moderate_errors) + len(minor_errors)
+    penalty_applied = min(
+        10.0,
+        len(critical_errors) * 2.0
+        + len(moderate_errors) * 1.0
+        + (0.5 if len(minor_errors) >= 3 else 0.0),
+    )
+    word_count = max(1, len(text.split()))
+    grammar_score = max(0, round(100 - penalty_applied * 10))
+    error_free_pct = max(0.0, round((1.0 - min(1.0, total_errors / word_count)) * 100.0, 1))
+
+    return {
+        'total_errors': total_errors,
+        'critical_errors': critical_errors,
+        'moderate_errors': moderate_errors,
+        'minor_errors': minor_errors,
+        'grammar_score': grammar_score,
+        'penalty_applied': round(penalty_applied, 1),
+        'error_free_percentage': error_free_pct,
+    }
+
 def _calculate_semantic_similarity(skill: str, text: str, embedder: SentenceTransformer) -> float:
     #similarity = (A · B) / (|A| × |B|)
     if not skill or not text:

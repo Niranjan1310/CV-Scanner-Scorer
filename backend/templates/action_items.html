@@ -226,26 +226,38 @@
 
     <!-- ── Grammar & Spelling ── -->
     <h2>Grammar &amp; Spelling Analysis</h2>
+    {% set gr_total = grammar_results.get('total_errors', 0) %}
+    {% set gr_crit = grammar_results.get('critical_errors', []) %}
+    {% set gr_mod = grammar_results.get('moderate_errors', []) %}
+    {% set gr_min = grammar_results.get('minor_errors', []) %}
     <div class="info-block">
         <div class="info-row">
             <span class="info-key">Total Errors</span>
-            <span class="info-value">0 &nbsp;<span class="tag-ok">CLEAN</span></span>
+            <span class="info-value">
+                {{ gr_total }} &nbsp;
+                {% if gr_total == 0 %}<span class="tag-ok">CLEAN</span>
+                {% elif gr_crit %}<span class="tag-bad">ACTION NEEDED</span>
+                {% else %}<span class="tag-warn">MINOR ISSUES</span>{% endif %}
+            </span>
         </div>
         <div class="info-row">
             <span class="info-key">Critical Errors</span>
-            <span class="info-value">0</span>
+            <span class="info-value">{{ gr_crit | length }}</span>
         </div>
         <div class="info-row">
             <span class="info-key">Moderate Errors</span>
-            <span class="info-value">0</span>
+            <span class="info-value">{{ gr_mod | length }}</span>
         </div>
         <div class="info-row">
             <span class="info-key">Minor Errors</span>
-            <span class="info-value">0</span>
+            <span class="info-value">{{ gr_min | length }}</span>
         </div>
         <div class="info-row">
             <span class="info-key">Status</span>
-            <span class="info-value">No grammar or spelling errors detected.</span>
+            <span class="info-value">
+                {% if gr_total == 0 %}No grammar or spelling errors detected.
+                {% else %}Review highlighted spelling, repeated words, or passive phrasing in Report 4.{% endif %}
+            </span>
         </div>
     </div>
 

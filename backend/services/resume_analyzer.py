@@ -5,7 +5,17 @@ from backend.models.schemas import IssueDetail
 from backend.services.groq_parser import parse_resume, parse_job_description
 from backend.services.jd_matcher import compare_resume_with_jd
 from backend.services.feedback_engine import analyze_issues, generate_issues_summary
-from backend.services.ats_scorer import calculate_overall_score, validate_skills_with_projects
+from backend.services.recommendation_engine import (
+    format_recommendations_for_api,
+    generate_all_recommendations,
+    get_recommendation_summary,
+)
+from backend.services.ats_scorer import (
+    calculate_overall_score,
+    check_grammar_and_spelling,
+    detect_location_info,
+    validate_skills_with_projects,
+)
 
 
 def analyze_full_resume(
@@ -48,6 +58,7 @@ def analyze_full_resume(
 
     jd_comparison_result = None
     jd_keywords = None
+    parsed_jd: Dict = {}
     if job_description and job_description.strip():
         parsed_jd = parse_job_description(job_description.strip())
         jd_keywords = list(set(
@@ -65,11 +76,22 @@ def analyze_full_resume(
             nlp=nlp,
         )
 
-    from backend.utils.file_utils import (
-        get_default_grammar_results, get_default_location_results,
-    )
-    grammar_results  = get_default_grammar_results()
-    location_results = get_default_location_results()
+    grammar_results  = check_grammar_and_spelling(resume_text, nlp)
+    location_results = detect_location_info(resume_text, nlp)
+
+    warnings: List[str] = []
+    if len(resume_text.strip()) < 250:
+        warnings.append(
+            "Extracted resume text is very short (<250 characters). Ensure your file is not a scanned image PDF."
+        )
+    if nlp is not None and hasattr(nlp, "has_pipe") and not nlp.has_pipe("ner"):
+        warnings.append(
+            "Running with fallback spaCy tokenizer (statistical NER unavailable); location and skills-gap NER use heuristic fallback."
+        )
+    if location_results.get("privacy_risk") == "high":
+        warnings.append(
+            "High location privacy risk: full street address or ZIP code detected in resume."
+        )
 
     scores = calculate_overall_score(
         text=resume_text,
@@ -92,9 +114,41 @@ def analyze_full_resume(
         skill_validation=skill_validation,
         scores=scores,
         contact_info=contact_info,
+        location_results=location_results,
+        jd_comparison=jd_comparison_result,
+        grammar_results=grammar_results,
     )
 
     issues_summary = generate_issues_summary(detailed_feedback)
+
+    sections = {
+        'experience': '\n'.join(
+            f"{e.get('job_title', '')} {e.get('company', '')} {e.get('description', '')}"
+            for e in parsed_resume.get('experience', []) if isinstance(e, dict)
+        ).strip(),
+        'education': '\n'.join(
+            f"{e.get('degree', '')} {e.get('institution', '')}"
+            for e in parsed_resume.get('education', []) if isinstance(e, dict)
+        ).strip(),
+        'skills': ', '.join(str(s) for s in skills),
+        'summary': (parsed_resume.get('professional_summary') or '').strip(),
+        'projects': '\n'.join(
+            f"{p.get('title', '')} {p.get('description', '')}"
+            for p in projects if isinstance(p, dict)
+        ).strip(),
+    }
+    rec_bundle = generate_all_recommendations(
+        skill_validation_results=skill_validation,
+        grammar_results=grammar_results,
+        location_results=location_results,
+        score_results=scores,
+        sections=sections,
+        keyword_analysis=jd_comparison_result,
+        resume_keywords=keywords,
+    )
+    recommendations = format_recommendations_for_api(rec_bundle)
+    recommendation_summary = get_recommendation_summary(rec_bundle)
+    estimated_improvement = float(rec_bundle.get('estimated_improvement', 0.0))
 
     validated_raw   = skill_validation.get('validated_skills', [])
     unvalidated_raw = skill_validation.get('unvalidated_skills', [])
@@ -127,6 +181,14 @@ def analyze_full_resume(
         },
         "issues_summary":    issues_summary,
         "detailed_feedback": detailed_feedback,
+        "recommendations":   recommendations,
+        "recommendation_summary": recommendation_summary,
+        "estimated_improvement":  estimated_improvement,
+        "suggestions":       [r["title"] for r in recommendations],
+        "critical_issues":   [
+            fb.issue_title for fb in detailed_feedback
+            if fb.severity_level.lower() == "high"
+        ],
         "jd_match_analysis": jd_comparison_result,
         "jd_comparison":     jd_comparison_result,
         "skills":            skills,
@@ -138,7 +200,21 @@ def analyze_full_resume(
             jd_comparison_result['missing_keywords']
             if jd_comparison_result else []
         ),
-        "strengths": _generate_strengths(parsed_resume, skills, projects, action_verbs, skill_validation, scores),
+        "strengths": _generate_strengths(
+            parsed_resume, skills, projects, action_verbs, skill_validation, scores,
+            grammar_results=grammar_results, experience_months=experience_months,
+        ),
+        "warnings":          warnings,
+        "grammar_results":   grammar_results,
+        "location_results":  location_results,
+        "job_title":         (
+            parsed_jd.get("job_title")
+            or next(
+                (e.get("job_title", "") for e in parsed_resume.get("experience", []) if isinstance(e, dict) and e.get("job_title")),
+                "",
+            )
+            or "General ATS Evaluation"
+        ),
         "interpretation":    scores.get('overall_interpretation', ''),
         "skill_validation_details": skill_validation_details,
         "experience_months": experience_months,
@@ -150,12 +226,17 @@ def analyze_full_resume(
 def _generate_strengths(
     parsed_resume: Dict, skills: List, projects: List,
     action_verbs: List, skill_validation: Dict, scores: Dict,
+    grammar_results: Optional[Dict] = None,
+    experience_months: int = 0,
 ) -> List[str]:
     """Generate a list of things the resume does well, based on actual structured data."""
     strengths = []
 
     if parsed_resume.get('experience'):
-        strengths.append("Has a dedicated Experience section")
+        if experience_months >= 12:
+            strengths.append(f"Has a dedicated Experience section ({experience_months / 12:.1f} years total)")
+        else:
+            strengths.append("Has a dedicated Experience section")
     if parsed_resume.get('projects') or len(projects) > 0:
         strengths.append("Includes a Projects section showcasing applied skills")
     if parsed_resume.get('education'):
@@ -178,5 +259,7 @@ def _generate_strengths(
         strengths.append("Well-formatted and ATS-friendly structure")
     if scores.get('content_score', 0) >= 20:
         strengths.append("Content quality is high with measurable achievements")
+    if grammar_results and grammar_results.get('total_errors', 0) == 0:
+        strengths.append("Clean writing with zero detected grammar or spelling errors")
 
     return strengths

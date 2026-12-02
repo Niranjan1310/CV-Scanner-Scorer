@@ -37,14 +37,17 @@ def render_issue_details(issues: List[Dict[str, Any]]):
         severity = issue.get("severity_level", "Moderate")
         css_class = "issue-card"
         badge_color = "#f43f5e"
+        severity_icon = "🔴"
         if severity.lower() in ("moderate", "medium"):
             css_class = "issue-card issue-card-moderate"
             badge_color = "#f59e0b"
+            severity_icon = "🟠"
         elif severity.lower() in ("low", "info"):
             css_class = "issue-card issue-card-low"
             badge_color = "#6366f1"
+            severity_icon = "🔵"
 
-        with st.expander(f"🔴 {issue.get('issue_title', 'Issue')} ({severity} Priority)", expanded=(idx < 2)):
+        with st.expander(f"{severity_icon} {issue.get('issue_title', 'Issue')} ({severity} Priority)", expanded=(idx < 2)):
             st.markdown(
                 f"""
                 <div style="margin-bottom: 12px;">
@@ -150,3 +153,34 @@ def render_jd_comparison(jd_data: Dict[str, Any]):
         st.markdown("**Identified Skills Gap in JD:**")
         tags = "".join(f'<span class="skill-tag tag-neutral">{gap}</span>' for gap in skills_gap[:15])
         st.markdown(f'<div class="ats-card">{tags}</div>', unsafe_allow_html=True)
+
+
+def render_recommendations(
+    recommendations: List[Dict[str, Any]],
+    recommendation_summary: str = "",
+    estimated_improvement: float = 0.0,
+):
+    """Render prioritized strategic recommendations and estimated score uplift."""
+    st.markdown("### 🚀 Prioritized Action Plan")
+
+    if not recommendations:
+        st.success("🎉 Excellent! No high-impact recommendations needed right now.")
+        return
+
+    if recommendation_summary:
+        st.info(recommendation_summary)
+    elif estimated_improvement > 0:
+        st.caption(f"Estimated potential uplift: up to **+{estimated_improvement:.0f} pts**")
+
+    for rec in recommendations:
+        icon = rec.get("priority_icon", "🟠")
+        label = rec.get("priority_label", "Priority")
+        title = rec.get("title", "Recommendation")
+        impact = float(rec.get("impact_score", 0.0) or 0.0)
+        category = rec.get("category", "general").replace("_", " ").title()
+
+        with st.expander(f"{icon} {title} — {label} (+{impact:.0f} pts impact)", expanded=(rec.get("priority_value") == "critical")):
+            st.caption(f"Category: **{category}**")
+            st.write(rec.get("description", ""))
+            for step in rec.get("action_items", []):
+                st.markdown(f"- {step}")

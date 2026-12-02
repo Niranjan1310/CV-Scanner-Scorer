@@ -1,6 +1,6 @@
 # 🎯 ATS Resume Scanner & Scorer
 
-An intelligent, full-stack **ATS (Applicant Tracking System) Resume Analyzer & Agentic Optimizer** built with **FastAPI, Streamlit, spaCy, Sentence Transformers, Groq LLMs, RapidFuzz, and Supabase**.
+An intelligent, full-stack **ATS (Applicant Tracking System) Resume Analyzer & Agentic Optimizer** built with **FastAPI, Streamlit, LangGraph, spaCy, Sentence Transformers, Groq LLMs, RapidFuzz, and Supabase**.
 
 Upload a PDF or DOC/DOCX resume, optionally provide a job description, and receive an ATS score, keyword matching, semantic similarity, skills validation, actionable feedback, and an exportable PDF report—plus an autonomous **Multi-Agent Reflection Loop** (`Planner -> Rewriter <-> Fact-Check Critic -> Re-Scorer`) with anti-hallucination guardrails and Human-in-the-Loop (HITL) skill verification.
 
@@ -13,15 +13,15 @@ Upload a PDF or DOC/DOCX resume, optionally provide a job description, and recei
 * **Structured LLM Parsing with Dynamic Model Routing:** Uses Groq Chat Completions (`openai/gpt-oss-20b` default, configurable via `GROQ_MODEL`) to convert unstructured resumes and JDs into validated JSON. Includes live `client.models.list()` model discovery, automatic fallback across model deprecations or rate limits, reasoning/fence stripping, and JSON retry recovery.
 * **5-Pillar Deterministic ATS Score (`0–100`):**
   * **Keywords (`25%`):** Resume keyword/skill richness and JD overlap.
-  * **Content Quality (`25%`):** Strong action verbs and quantified achievements (`%`, `$`, scale metrics).
+  * **Content Quality (`25%`):** Strong action verbs, quantified achievements (`%`, `$`, scale metrics), and deterministic grammar/spelling/passive-phrasing analysis (`check_grammar_and_spelling`).
   * **Formatting (`20%`):** Core section completeness (`Experience`, `Education`, `Projects`, `Summary`, `Skills`) and bullet structure.
   * **Skill Validation (`15%`):** Cross-verifies claimed skills against project and experience descriptions using `SentenceTransformer` cosine similarity (`threshold = 0.6`).
-  * **ATS Compatibility (`15%`):** Penalizes table/box artifacts and privacy hazards (street addresses, ZIP codes).
-* **Hybrid Job Description Alignment (`60 / 40`):** Combines canonical alias-normalized fuzzy matching (`60%` via `RapidFuzz` + `SKILL_ALIASES`, e.g., `k8s` → `kubernetes`) with Sentence-BERT embeddings (`all-MiniLM-L6-v2` by default, `40%`), plus `spaCy` skills-gap detection (with n-gram fallback when statistical models are absent).
-* **Diagnostics, PDF Reports & Cloud Persistence:** Prioritized feedback cards with rewrite examples, `Jinja2` + `WeasyPrint` PDF report export, Supabase authentication (`ES256`/`RS256` JWKS or `HS256` JWT + local Demo/Guest mode), and per-user analysis history.
+  * **ATS Compatibility (`15%`):** Penalizes table/box artifacts and live location privacy hazards (`detect_location_info` for street addresses, ZIP codes, and excessive location mentions).
+* **Hybrid Job Description Alignment (`60 / 40`):** Combines canonical alias-normalized fuzzy matching (`60%` via `RapidFuzz` + `SKILL_ALIASES`, e.g., `k8s` → `kubernetes`) with Sentence-BERT embeddings (auto-detecting local fine-tuned `all-mpnet-base-v2` when trained, or falling back to `all-MiniLM-L6-v2`, `40%`), plus `spaCy` skills-gap detection (with n-gram fallback when statistical models are absent).
+* **Prioritized Recommendations, Diagnostics, PDF Reports & Cloud Persistence:** Combines `recommendation_engine.py` (`Critical`/`High`/`Medium`/`Low` prioritized action plan with estimated `+pts` uplift) with `feedback_engine.py` diagnostic cards (including JD keyword gaps, grammar, and location privacy), runtime warnings, `Jinja2` + `WeasyPrint` 4-part PDF export, Supabase authentication (`ES256`/`RS256` JWKS or `HS256` JWT + local Demo/Guest mode), and per-user analysis history.
 
 ### Agentic AI Optimization & Reflection Loop (`backend/agents/`)
-Beyond single-pass scoring, the platform runs a **stateful cyclic workflow** via `POST /api/v1/optimize-resume`:
+Beyond single-pass scoring, the platform runs a **LangGraph stateful cyclic workflow** (`StateGraph`) via `POST /api/v1/optimize-resume`:
 * **Diagnostic `PlannerAgent` (Groq Function Calling):** Uses native tool calling (`inspect_pillar_breakdown`, `inspect_jd_skill_gaps`, `inspect_candidate_evidence`) plus historical Supabase insights to prioritize weak pillars and generate up to 3 targeted clarifying questions.
 * **`RewriterAgent`:** Rewrites the professional summary, experience bullets, and project descriptions using stronger action verbs and verified skills aligned to the target JD.
 * **`FactCheckCriticAgent` (Anti-Hallucination Guardrail):** Runs deterministic numeric/metric grounding (`verify_factual_grounding`) alongside an LLM truthfulness audit against the original resume and user clarifications. Any fabricated percentage, dollar figure, or unverified claim is rejected and routed back to the Rewriter with critique notes.
@@ -41,8 +41,8 @@ flowchart TD
     subgraph Analysis["1. Analysis & Scoring Pipeline (backend/services/)"]
         API --> RP["resume_parser.py (pdfplumber + PyPDF2 + DOCX + Links)"]
         RP --> GP["groq_parser.py (Dynamic Model Discovery + JSON Retry)"]
-        GP --> SC["ats_scorer.py & jd_matcher.py (5 Pillars + Sentence-BERT + spaCy + RapidFuzz)"]
-        SC --> FB["feedback_engine.py & pdf_export.py (Diagnostic Cards & WeasyPrint PDF)"]
+        GP --> SC["ats_scorer.py & jd_matcher.py (5 Pillars + Grammar + Location + SBERT + spaCy + RapidFuzz)"]
+        SC --> FB["recommendation_engine.py, feedback_engine.py & pdf_export.py"]
     end
 
     subgraph Agents["2. Agentic Reflection Graph (backend/agents/)"]
@@ -75,7 +75,7 @@ CV-Scanner-Scorer/
 ├── backend/
 │   ├── agents/
 │   │   ├── __init__.py
-│   │   ├── optimizer_graph.py      # Stateful cyclic Planner -> Rewriter <-> Critic -> ReScorer graph
+│   │   ├── optimizer_graph.py      # LangGraph stateful cyclic Planner -> Rewriter <-> Critic -> ReScorer graph
 │   │   ├── state.py                # AgentState and AgentStepLog TypedDict schemas
 │   │   └── tools.py                # Scorer wrappers, numeric grounding checks & Groq tool schemas
 │   ├── api/
@@ -88,12 +88,12 @@ CV-Scanner-Scorer/
 │   ├── models/
 │   │   └── schemas.py              # Pydantic request and response schemas
 │   ├── services/
-│   │   ├── ats_scorer.py           # 5-pillar ATS and component score calculation
-│   │   ├── feedback_engine.py      # Detailed resume feedback
+│   │   ├── ats_scorer.py           # 5-pillar ATS score, grammar/spelling & location privacy checks
+│   │   ├── feedback_engine.py      # Detailed resume, JD-gap, grammar & location feedback cards
 │   │   ├── groq_parser.py          # Groq dynamic model discovery, JSON retry & tool-calling helpers
 │   │   ├── jd_matcher.py           # Job-description keyword and semantic matching
 │   │   ├── pdf_export.py           # HTML-to-PDF conversion (WeasyPrint with OS fallback)
-│   │   ├── recommendation_engine.py# Prioritized recommendations and improvement actions
+│   │   ├── recommendation_engine.py# Prioritized action plan with estimated score uplift
 │   │   ├── report_generator.py     # Jinja2 HTML report generation
 │   │   ├── resume_analyzer.py      # End-to-end analysis orchestration
 │   │   └── resume_parser.py        # PDF/DOC/DOCX text and hyperlink extraction
@@ -104,9 +104,8 @@ CV-Scanner-Scorer/
 │   ├── assets/styles.py            # Custom dark-theme CSS
 │   ├── components/
 │   │   ├── agent_panel.py          # Multi-agent trace, Before/After diff & HITL clarification UI
-│   │   ├── issue_cards.py          # Strengths, diagnostic cards, skill matrix & JD alignment UI
-│   │   ├── score_gauge.py          # Hero score gauge & 5-pillar progress bars
-│   │   └── styles.py
+│   │   ├── issue_cards.py          # Strengths, prioritized action plan, diagnostic cards, skill matrix & JD UI
+│   │   └── score_gauge.py          # Hero score gauge & 5-pillar progress bars
 │   ├── services/
 │   │   ├── api_client.py           # FastAPI HTTP client
 │   │   └── auth.py                 # Supabase sign-in/sign-up helpers
@@ -116,9 +115,9 @@ CV-Scanner-Scorer/
 │   │   └── scorer_view.py          # Main Resume Scorer + Agentic Optimizer view
 │   └── streamlit_app.py            # Streamlit application entry point
 ├── jupyter notebooks/
-│   ├── 01_EDA_and_DATA_prep.ipynb  # Cleaned 320 raw rows -> 266 valid resume-JD pairs
-│   ├── 02_BERT_EMBEDDINGS.ipynb    # Zero-shot all-mpnet-base-v2 evaluation (0.1430 MAE)
-│   └── 03_BERT_FINETUNEipynb.ipynb # Fine-tuned all-mpnet-base-v2 (test MAE: 0.1562 -> 0.0468, -70.0%)
+│   ├── 01_EDA_and_DATA_prep.ipynb  # Cleaned 300 raw rows -> 280 valid resume-JD pairs
+│   ├── 02_BERT_EMBEDDINGS.ipynb    # Zero-shot all-mpnet-base-v2 evaluation (0.1789 MAE)
+│   └── 03_BERT_FINETUNEipynb.ipynb # Fine-tuned all-mpnet-base-v2 (test MAE: 0.1946 -> 0.0988, -49.26%)
 ├── tests/
 │   ├── test_agents.py              # Grounding, cyclic Critic rejection/retry & API contract tests
 │   └── test_basic.py               # Skill normalization, fuzzy matching & scoring unit tests
@@ -178,7 +177,8 @@ SUPABASE_JWT_SECRET=your_supabase_jwt_secret
 
 # Optional frontend/backend configuration
 BACKEND_API_URL=http://127.0.0.1:8000
-SENTENCE_TRANSFORMER_MODEL=all-MiniLM-L6-v2
+# Leave unset to auto-load local models/finetuned-bert (if trained), else defaults to all-MiniLM-L6-v2
+# SENTENCE_TRANSFORMER_MODEL=all-MiniLM-L6-v2
 ```
 
 ### Optional Supabase Table Schema
@@ -249,21 +249,17 @@ Protected endpoints expect `Authorization: Bearer <supabase_access_token>` (or `
 When a job description is provided, JD matching combines fuzzy keyword matching (`60%`) and semantic similarity (`40%`).
 
 **Notebook Experiments (`jupyter notebooks/`):**
-* `01_EDA_and_DATA_prep.ipynb` — cleaned 320 raw rows into 266 validated resume–JD pairs
-* `02_BERT_EMBEDDINGS.ipynb` — baseline zero-shot `all-mpnet-base-v2` evaluation (`0.1430` MAE, `0.1692` RMSE)
-* `03_BERT_FINETUNEipynb.ipynb` — fine-tuned `all-mpnet-base-v2` over 10 epochs (`186` train / `40` val / `40` test), reducing test MAE from `0.1562` to `0.0468` (**70.0% improvement**)
+* `01_EDA_and_DATA_prep.ipynb` — cleaned 300 raw rows into 280 validated resume–JD pairs (`110` medium / `93` high / `77` low)
+* `02_BERT_EMBEDDINGS.ipynb` — baseline zero-shot `all-mpnet-base-v2` evaluation (`0.1789` MAE, `0.2188` RMSE)
+* `03_BERT_FINETUNEipynb.ipynb` — fine-tuned `all-mpnet-base-v2` over 10 epochs (`196` train / `42` val / `42` test), reducing test MAE from `0.1946` to `0.0988` (**49.26% improvement**) and saving `models/finetuned-bert/` (auto-detected by `backend/core/config.py`)
 
 ---
 
 ## ✅ Testing
 
-Run the unit test suite from the repository root:
+Run the unit test suite (`10` tests) from the repository root:
 
 ```powershell
-.\venv\Scripts\python -m unittest discover -s tests -p "test_*.py" -v
+.\venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 ```
-*(Agent graph tests in `tests/test_agents.py` mock Groq LLM calls and embeddings to verify deterministic grounding checks, Critic rejection/retry loops, and FastAPI route contracts offline.)*
-
----
-
-
+*(Tests cover scoring pillars, grammar & location checks, `feedback_engine`, `recommendation_engine`, HTML/PDF report generation, deterministic metric grounding, LangGraph Critic rejection/retry loops, and FastAPI route contracts offline using mocked Groq calls and lightweight embeddings.)*

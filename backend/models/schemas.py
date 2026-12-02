@@ -32,11 +32,26 @@ class IssueDetail(BaseModel):
     action_items: List[str] = []
     example_improvement: str
 
+class RecommendationItem(BaseModel):
+    title: str
+    description: str
+    priority_icon: str
+    priority_label: str
+    priority_value: str
+    impact_score: float
+    category: str
+    action_items: List[str] = []
+
 class AnalysisResponse(BaseModel):
     ATS_score: float
     component_scores: ComponentScores
     issues_summary: List[str]
     detailed_feedback: List[IssueDetail]
+    recommendations: List[RecommendationItem] = []
+    recommendation_summary: str = ""
+    estimated_improvement: float = 0.0
+    grammar_results: Optional[Dict[str, Any]] = None
+    location_results: Optional[Dict[str, Any]] = None
     jd_match_analysis: Optional[JDComparison] = None
     skill_validation_details: Optional[SkillValidationDetails] = None
 

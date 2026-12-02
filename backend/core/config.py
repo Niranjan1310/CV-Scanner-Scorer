@@ -41,7 +41,17 @@ SUPPORTED_EXTENSIONS = {'.pdf', '.doc', '.docx'}
 
 SPACY_MODEL_PRIMARY="en_core_web_md" #better accuracy
 SPACY_MODEL_SECONDARY="en_core_web_sm" 
-SENTENCE_TRANSFORMER_MODEL = os.getenv("SENTENCE_TRANSFORMER_MODEL", "all-MiniLM-L6-v2")
+
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_FINETUNED_CANDIDATES = (
+    _PROJECT_ROOT / "models" / "finetuned-bert",
+    _PROJECT_ROOT / "jupyter notebooks" / "models" / "finetuned-bert",
+)
+_DEFAULT_EMBEDDER = next(
+    (str(p) for p in _FINETUNED_CANDIDATES if (p / "modules.json").exists()),
+    "all-MiniLM-L6-v2",
+)
+SENTENCE_TRANSFORMER_MODEL = os.getenv("SENTENCE_TRANSFORMER_MODEL") or _DEFAULT_EMBEDDER
 
 # Score component weights — this is business logic treated as config
 SCORE_WEIGHTS = {

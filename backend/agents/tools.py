@@ -11,13 +11,11 @@ from sentence_transformers import SentenceTransformer
 from backend.core.config import SCORE_WEIGHTS
 from backend.services.ats_scorer import (
     calculate_overall_score,
+    check_grammar_and_spelling,
+    detect_location_info,
     validate_skills_with_projects,
 )
 from backend.services.jd_matcher import compare_resume_with_jd
-from backend.utils.file_utils import (
-    get_default_grammar_results,
-    get_default_location_results,
-)
 from backend.utils.matching import normalize_skill
 
 STRONG_ACTION_VERBS = {
@@ -196,8 +194,8 @@ def evaluate_resume_snapshot(
         keywords=keywords,
         action_verbs=action_verbs,
         skill_validation_results=skill_validation,
-        grammar_results=get_default_grammar_results(),
-        location_results=get_default_location_results(),
+        grammar_results=check_grammar_and_spelling(resume_text, nlp),
+        location_results=detect_location_info(resume_text, nlp),
         jd_keywords=jd_keywords,
         experience_months=experience_months,
     )

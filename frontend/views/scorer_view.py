@@ -8,6 +8,7 @@ from frontend.components.score_gauge import render_overall_score, render_compone
 from frontend.components.issue_cards import (
     render_strengths,
     render_issue_details,
+    render_recommendations,
     render_skill_validation_matrix,
     render_jd_comparison,
 )
@@ -100,6 +101,9 @@ def render_scorer_view(client):
             interpretation=res.get("interpretation", ""),
         )
 
+        for warn_msg in res.get("warnings", []):
+            st.warning(warn_msg)
+
         # 2. PDF Export Button
         col_pdf, _ = st.columns([1, 3])
         with col_pdf:
@@ -140,10 +144,17 @@ def render_scorer_view(client):
         # 6. Strengths
         render_strengths(res.get("strengths", []))
 
-        # 7. Actionable Issues & Recommendations
+        # 7. Prioritized Strategic Recommendations
+        render_recommendations(
+            recommendations=res.get("recommendations", []),
+            recommendation_summary=res.get("recommendation_summary", ""),
+            estimated_improvement=res.get("estimated_improvement", 0.0),
+        )
+
+        # 8. Actionable Issues & Diagnostic Fixes
         render_issue_details(res.get("detailed_feedback", []))
 
-        # 8. Agentic AI Reflection & Optimization Coach
+        # 9. Agentic AI Reflection & Optimization Coach
         render_agent_optimizer_section(
             client=client,
             analysis_result=res,

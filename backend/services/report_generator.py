@@ -109,6 +109,11 @@ def generate_html_reports(analysis_data: Dict) -> Dict[str, str]:
         'medium_priority':    medium_priority,
         'low_priority':       low_priority,
         'all_feedback':       detailed_feedback,
+        'recommendations':    analysis_data.get('recommendations', []),
+        'recommendation_summary': analysis_data.get('recommendation_summary', ''),
+        'estimated_improvement':  analysis_data.get('estimated_improvement', 0.0),
+        'grammar_results':    analysis_data.get('grammar_results') or {},
+        'location_results':   analysis_data.get('location_results') or {},
         # Skill validation
         'validated_skills':   validated_skills,
         'unvalidated_skills': unvalidated_skills,

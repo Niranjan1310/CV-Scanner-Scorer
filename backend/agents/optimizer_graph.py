@@ -1,4 +1,4 @@
-"""Stateful multi-agent reflection graph for ATS resume optimization."""
+"""LangGraph stateful multi-agent reflection graph for ATS resume optimization."""
 
 import copy
 import json
@@ -6,6 +6,7 @@ import logging
 from typing import Any, Callable, Dict, List, Optional
 
 import spacy
+from langgraph.graph import END, START, StateGraph
 from sentence_transformers import SentenceTransformer
 
 from backend.agents.state import AgentState, AgentStepLog
@@ -80,7 +81,7 @@ CRITIC_SYSTEM_PROMPT = (
 
 
 class ResumeOptimizerGraph:
-    """Cyclic multi-agent workflow: Baseline -> Planner -> Rewriter <-> Critic -> Re-Scorer."""
+    """LangGraph cyclic workflow: Baseline -> Planner -> Rewriter <-> Critic -> Re-Scorer."""
 
     def __init__(
         self,
@@ -91,6 +92,31 @@ class ResumeOptimizerGraph:
         self.embedder = embedder
         self.nlp = nlp
         self.history_insights_loader = history_insights_loader
+        self.graph = self._build_graph()
+
+    def _build_graph(self):
+        builder = StateGraph(AgentState)
+        builder.add_node("baseline", self.node_baseline)
+        builder.add_node("planner", self.node_planner)
+        builder.add_node("rewriter", self.node_rewriter)
+        builder.add_node("critic", self.node_critic)
+        builder.add_node("rescorer", self.node_rescorer)
+
+        builder.add_edge(START, "baseline")
+        builder.add_edge("baseline", "planner")
+        builder.add_edge("planner", "rewriter")
+        builder.add_edge("rewriter", "critic")
+        builder.add_conditional_edges(
+            "critic",
+            self._route_after_critic,
+            {"rewriter": "rewriter", "rescorer": "rescorer"},
+        )
+        builder.add_conditional_edges(
+            "rescorer",
+            self._route_after_rescorer,
+            {"planner": "planner", END: END},
+        )
+        return builder.compile()
 
     def _log_step(
         self,
@@ -415,8 +441,10 @@ class ResumeOptimizerGraph:
                 score_snapshot=prev_eval["ats_score"],
             )
             state["score_trajectory"].append(prev_eval["ats_score"])
+            state["stop_reason"] = "Stopped after Fact-Check Critic rejected ungrounded edits."
             return state
 
+        prev_score = prev_eval["ats_score"]
         new_eval = evaluate_resume_snapshot(
             resume_text=state["working_resume_text"],
             parsed_resume=state["working_parsed_resume"],
@@ -426,9 +454,10 @@ class ResumeOptimizerGraph:
             jd_keywords=state.get("jd_keywords"),
         )
         state["current_evaluation"] = new_eval
-        state["score_trajectory"].append(new_eval["ats_score"])
+        new_score = new_eval["ats_score"]
+        state["score_trajectory"].append(new_score)
 
-        delta = round(new_eval["ats_score"] - prev_eval["ats_score"], 1)
+        delta = round(new_score - prev_score, 1)
         self._log_step(
             state,
             agent="ReScorerNode",
@@ -436,19 +465,37 @@ class ResumeOptimizerGraph:
             status="completed",
             tools_used=["evaluate_resume_snapshot", "validate_skills_with_projects"],
             details=(
-                f"Score moved from {prev_eval['ats_score']} -> {new_eval['ats_score']} "
+                f"Score moved from {prev_score} -> {new_score} "
                 f"({'+' if delta >= 0 else ''}{delta} pts)."
             ),
-            score_snapshot=new_eval["ats_score"],
+            score_snapshot=new_score,
         )
+
+        if new_score >= state["target_score"]:
+            state["stop_reason"] = f"Target ATS score ({state['target_score']}) reached."
+        elif new_score <= prev_score and state["iteration"] >= 1:
+            state["stop_reason"] = "Score plateaued; no further iteration needed."
+        elif state["iteration"] >= state["max_iterations"]:
+            state["stop_reason"] = f"Completed maximum {state['max_iterations']} optimization cycle(s)."
+        else:
+            state["stop_reason"] = ""
+
         return state
 
     # ------------------------------------------------------------------
-    # Graph Execution & Conditional Routing
+    # LangGraph Conditional Routing & Execution
     # ------------------------------------------------------------------
 
+    def _route_after_critic(self, state: AgentState) -> str:
+        if not state.get("critic_approved") and state.get("rewrite_attempt", 0) < state.get("max_rewrite_attempts", 2):
+            return "rewriter"
+        return "rescorer"
+
+    def _route_after_rescorer(self, state: AgentState) -> str:
+        return END if state.get("stop_reason") else "planner"
+
     def run(self, initial_state: AgentState) -> Dict[str, Any]:
-        """Execute the cyclic state graph until target score, plateau, or iteration cap."""
+        """Execute the compiled LangGraph state machine until target, plateau, or cycle cap."""
         state: AgentState = copy.deepcopy(initial_state)
         state.setdefault("working_parsed_resume", copy.deepcopy(state["original_parsed_resume"]))
         state.setdefault("working_resume_text", state["original_resume_text"])
@@ -459,38 +506,9 @@ class ResumeOptimizerGraph:
         state.setdefault("applied_changes", [])
         state.setdefault("agent_trace", [])
         state.setdefault("clarification_questions", [])
+        state.setdefault("stop_reason", "")
 
-        # Edge 1: Entry -> Baseline Evaluation
-        state = self.node_baseline(state)
-
-        while state["iteration"] < state["max_iterations"]:
-            # Edge 2: Planner -> Rewriter
-            state = self.node_planner(state)
-
-            # Edge 3: Rewriter <-> FactCheckCritic reflection sub-loop
-            while state["rewrite_attempt"] < state["max_rewrite_attempts"]:
-                state = self.node_rewriter(state)
-                state = self.node_critic(state)
-                if state["critic_approved"]:
-                    break
-
-            # Edge 4: Critic -> ReScorer
-            prev_score = state["current_evaluation"]["ats_score"]
-            state = self.node_rescorer(state)
-            new_score = state["current_evaluation"]["ats_score"]
-
-            # Conditional stopping criteria
-            if new_score >= state["target_score"]:
-                state["stop_reason"] = f"Target ATS score ({state['target_score']}) reached."
-                break
-            if not state["critic_approved"]:
-                state["stop_reason"] = "Stopped after Fact-Check Critic rejected ungrounded edits."
-                break
-            if new_score <= prev_score and state["iteration"] >= 1:
-                state["stop_reason"] = "Score plateaued; no further iteration needed."
-                break
-        else:
-            state["stop_reason"] = f"Completed maximum {state['max_iterations']} optimization cycle(s)."
+        state = self.graph.invoke(state, config={"recursion_limit": 50})
 
         init_eval = state["initial_evaluation"]
         final_eval = state["current_evaluation"]

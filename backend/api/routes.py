@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from typing import List, Optional
+from typing import List
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
@@ -13,20 +13,11 @@ from backend.models.schemas import (
     OptimizeResponse,
     SkillValidationDetails,
 )
-from backend.utils.file_utils import (
-    get_default_grammar_results,
-    get_default_location_results,
-    get_default_skill_validation_results,
-)
 
 logger = logging.getLogger('ats_resume_scorer')
 
 router = APIRouter(prefix='/api/v1', tags=['Analysis'])
 
-def _clean(text: str) -> str:
-    for prefix in ('✅', '🌟', '❌', '⚠️', '📝', '🔴', '🟡', '🟢', '🟠', '👍'):
-        text = text.lstrip(prefix)
-    return text.strip()
 
 @router.post('/analyze-resume', response_model=AnalysisResponse)
 async def analyze_resume(
@@ -35,9 +26,6 @@ async def analyze_resume(
     job_description: str = Form('', description='Job description text (optional)'),
     user_id: str = Depends(get_current_user),
 ):
-    warnings: List[str] = []
-
-
     nlp      = request.app.state.nlp
     embedder = request.app.state.embedder
 
@@ -55,8 +43,14 @@ async def analyze_resume(
         resume_text, _metadata = parse_resume_file(file_bytes, filename)
         logger.info(f"Parsed '{filename}': {len(resume_text)} chars extracted")
 
-    except Exception as exc:
+    except (FileParsingError, FileValidationError) as exc:
         logger.error(f'File parsing failed: {exc}')
+        raise HTTPException(
+            status_code=422,
+            detail=f'Could not read or parse the resume: {exc}',
+        )
+    except Exception as exc:
+        logger.error(f'Unexpected file parsing error: {exc}')
         raise HTTPException(
             status_code=422,
             detail=f'Could not read or parse the resume: {exc}',
@@ -75,8 +69,6 @@ async def analyze_resume(
     except Exception as exc:
         logger.error(f'Full analysis pipeline failed: {exc}')
         raise HTTPException(status_code=500, detail=f'Analysis pipeline failed: {exc}')
-
-    from backend.models.schemas import ComponentScores
 
     #Extract jd_comparison details
     jd_comparison_result = None
@@ -109,6 +101,11 @@ async def analyze_resume(
         component_scores=ComponentScores(**result['component_scores']),
         issues_summary=result['issues_summary'],
         detailed_feedback=detailed_fb,
+        recommendations=result.get('recommendations', []),
+        recommendation_summary=result.get('recommendation_summary', ''),
+        estimated_improvement=result.get('estimated_improvement', 0.0),
+        grammar_results=result.get('grammar_results'),
+        location_results=result.get('location_results'),
         jd_match_analysis=jd_comparison_result,
         skill_validation_details=skill_val_details,
 
@@ -117,9 +114,12 @@ async def analyze_resume(
         keyword_match=keyword_match_val,
         missing_keywords=result.get('missing_keywords', []),
         matched_keywords=result.get('matched_keywords', []),
+        suggestions=result.get('suggestions', []),
         strengths=result.get('strengths', []),
+        critical_issues=result.get('critical_issues', []),
         skills=list(result.get('skills', [])[:20]),
         jd_comparison=jd_comparison_result,
+        warnings=result.get('warnings', []),
         interpretation=result.get('interpretation', ''),
         parsed_resume=result.get('parsed_resume'),
         resume_text=result.get('resume_text'),

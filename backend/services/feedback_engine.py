@@ -12,7 +12,10 @@ def analyze_issues(
         action_verbs: List[str], 
         skill_validation: Dict, 
         scores: Dict, 
-        contact_info: Optional[Dict]=None, 
+        contact_info: Optional[Dict]=None,
+        location_results: Optional[Dict]=None,
+        jd_comparison: Optional[Dict]=None,
+        grammar_results: Optional[Dict]=None,
 ) -> List[IssueDetail]:
     
     detected: List[IssueDetail]=[]
@@ -117,7 +120,7 @@ def analyze_issues(
         'b.tech', 'btech', 'b.e.', 'b.sc', 'bsc', 'm.tech', 'mtech', 'm.sc',
         'bachelor', 'master', 'phd', 'university', 'college',
         'institute of technology', 'cgpa', 'gpa', 'graduated', 'diploma',
-        'class of', '20', 'batch of',
+        'class of', 'batch of',
     ])
     if not edu_entries and not has_education_signal:
         detected.append(IssueDetail(
@@ -148,7 +151,7 @@ def analyze_issues(
         ))
 
     #4. Missing Skills Section 
-    if not parsed_resume.get('skills') and len(skills) < 3:  # only flag if extraction also found very few skills
+    if len(skills) < 3:  # flag if skills section is missing or has fewer than 3 skills
         detected.append(IssueDetail(
             issue_title="Missing or Weak Skills Section",
             severity_level="High",
@@ -227,7 +230,7 @@ def analyze_issues(
         if line.strip()
     ]
 
-    if len(description_lines) > 3 and len(action_verbs) < 3:
+    if experience_text and ((len(description_lines) >= 2 and len(action_verbs) < 3) or len(action_verbs) == 0):
         detected.append(IssueDetail(
             issue_title="Bullet Points Lack Strong Action Verbs",
             severity_level="Moderate",
@@ -404,6 +407,94 @@ def analyze_issues(
                 "Full-stack developer with 2+ years of experience building scalable "
                 "web applications using React, Node.js, and AWS. Passionate about "
                 "clean architecture and performance optimization."
+            ),
+        ))
+
+    #11. Location / Privacy Risk
+    if location_results and location_results.get('privacy_risk') in ('high', 'medium'):
+        detected_locs = location_results.get('detected_locations', [])
+        flagged_samples = ', '.join(
+            loc.get('text', '') for loc in detected_locs[:3] if loc.get('text')
+        ) or 'detailed address/ZIP'
+        is_high = location_results.get('privacy_risk') == 'high'
+        detected.append(IssueDetail(
+            issue_title="Location Privacy & ATS Compatibility Risk",
+            severity_level="High" if is_high else "Moderate",
+            ats_impact="Medium",
+            explanation=(
+                "Detailed street addresses, ZIP codes, or repeated location mentions were "
+                "detected. Modern ATS systems do not require your street address, and "
+                "sharing it exposes personal privacy."
+            ),
+            where_it_appears=f"Detected location details: {flagged_samples}",
+            how_to_fix="Replace full street addresses or ZIP codes with just 'City, State' in your header.",
+            action_items=[
+                rec.strip() for rec in location_results.get('recommendations', []) if rec.strip()
+            ] or ["Keep only 'City, State' in the contact header"],
+            example_improvement=(
+                "Before: 123 Main Street, Apt 4B, Austin, TX 78701\n"
+                "After:  Austin, TX"
+            ),
+        ))
+
+    #12. Job Description Keyword Gap
+    if jd_comparison:
+        missing_kw = jd_comparison.get('missing_keywords', []) or []
+        match_pct = float(jd_comparison.get('match_percentage', 0.0) or 0.0)
+        if missing_kw and (match_pct < 70.0 or len(missing_kw) >= 3):
+            top_missing = missing_kw[:8]
+            detected.append(IssueDetail(
+                issue_title="Missing Target Job Description Keywords",
+                severity_level="High" if match_pct < 50.0 else "Moderate",
+                ats_impact="High",
+                explanation=(
+                    f"Your resume matches {match_pct:.1f}% of the target job description and "
+                    f"is missing {len(missing_kw)} important keyword(s)."
+                ),
+                where_it_appears=f"Missing from Skills / Experience / Projects: {', '.join(top_missing)}",
+                how_to_fix=(
+                    "Weave genuine missing skills and terminology from the job description "
+                    "into your summary, skills section, and project/experience bullets."
+                ),
+                action_items=[
+                    f"Incorporate '{kw}' into your resume if you have real experience with it"
+                    for kw in top_missing[:5]
+                ],
+                example_improvement=(
+                    f"If you have used '{top_missing[0]}', add it to Skills and reference it in a bullet:\n"
+                    f"• Built and deployed production workflows using {top_missing[0]}..."
+                ),
+            ))
+
+    #13. Grammar, Spelling & Writing Style
+    if grammar_results and (grammar_results.get('critical_errors') or grammar_results.get('moderate_errors')):
+        crit = grammar_results.get('critical_errors', [])
+        mod = grammar_results.get('moderate_errors', [])
+        findings = []
+        for err in crit[:4]:
+            sugg = err.get('suggestions', [])
+            fix_hint = f" -> '{sugg[0]}'" if sugg else ""
+            findings.append(f"Fix '{err.get('error_text', '')}'{fix_hint}: {err.get('message', '')}")
+        for err in mod[:3]:
+            findings.append(f"Improve '{err.get('error_text', '')}': {err.get('message', '')}")
+
+        detected.append(IssueDetail(
+            issue_title="Grammar, Spelling, or Weak Phrasing Issues",
+            severity_level="High" if crit else "Moderate",
+            ats_impact="Medium",
+            explanation=(
+                f"Detected {len(crit)} critical spelling/repetition error(s) and "
+                f"{len(mod)} moderate phrasing or punctuation issue(s) that reduce resume polish."
+            ),
+            where_it_appears="Summary / Experience / Project bullet text",
+            how_to_fix=(
+                "Correct spelling typos, eliminate repeated words, and replace weak passive phrases "
+                "('responsible for', 'worked on') with direct action verbs."
+            ),
+            action_items=findings,
+            example_improvement=(
+                "Before: • Responsible for backend APIs and teh database\n"
+                "After:  • Engineered backend REST APIs and optimized the PostgreSQL database"
             ),
         ))
 

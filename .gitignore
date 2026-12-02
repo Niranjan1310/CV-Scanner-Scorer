@@ -43,11 +43,21 @@ logs/
 *.pdf
 *.docx
 *.doc
+*.pkl
 uploads/
 temp/
 tmp/
 scratch/
 downloads/
+
+# --- Local Datasets & Fine-Tuned Model Weights ---
+dataset/
+**/dataset/
+models/
+**/models/
+checkpoints/
+**/checkpoints/
+jupyter notebooks/cleaned_resumeJD_pairs.csv
 
 # --- Jupyter Notebooks Checkpoints ---
 .ipynb_checkpoints/
